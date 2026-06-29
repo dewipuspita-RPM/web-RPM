@@ -1,0 +1,345 @@
+import React, { useState, useRef } from 'react';
+
+const App = () => {
+  const [formData, setFormData] = useState({
+    namaGuru: '',
+    kepalaSekolah: '',
+    namaSekolah: '',
+    jenjang: 'SD',
+    kelas: '',
+    mataPelajaran: '',
+    topik: ''
+  });
+
+  const [isGenerating, setIsGenerating] = useState(false);
+  const [generatedHTML, setGeneratedHTML] = useState('');
+  const [errorMsg, setErrorMsg] = useState('');
+  const [copySuccess, setCopySuccess] = useState(false);
+  
+  const previewRef = useRef(null);
+
+  const handleInputChange = (e) => {
+    const { name, value } = e.target;
+    setFormData(prev => ({ ...prev, [name]: value }));
+  };
+
+  const generateWithRetry = async (prompt, retries = 3, delay = 1000) => {
+    const apiKey = ""; // API Key provided by environment
+    const url = `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash-preview-09-2025:generateContent?key=${apiKey}`;
+    
+    for (let i = 0; i < retries; i++) {
+      try {
+        const response = await fetch(url, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            contents: [{ parts: [{ text: prompt }] }],
+            systemInstruction: {
+              parts: [{ text: "Anda adalah ahli kurikulum pendidikan Indonesia. Jawab HANYA dengan output HTML murni tanpa tag markdown (seperti ```html). Pastikan tabel menggunakan border='1' agar rapi saat di-copy ke pengolah kata." }]
+            }
+          })
+        });
+
+        if (!response.ok) throw new Error(`HTTP error! status: ${response.status}`);
+        
+        const data = await response.json();
+        const text = data.candidates?.[0]?.content?.parts?.[0]?.text;
+        if (text) return text;
+        throw new Error("Format respons tidak valid dari AI.");
+      } catch (error) {
+        if (i === retries - 1) throw error;
+        await new Promise(res => setTimeout(res, delay * Math.pow(2, i))); // Exponential backoff
+      }
+    }
+  };
+
+  const handleSubmit = async (e) => {
+    e.preventDefault();
+    setIsGenerating(true);
+    setErrorMsg('');
+    setGeneratedHTML('');
+    setCopySuccess(false);
+
+    const prompt = `
+      Buatkan Rancangan Pembelajaran Mendalam (RPM) yang komprehensif berdasarkan pedoman Capaian Pembelajaran terbaru (2026/2027).
+      
+      Data Profil:
+      - Nama Guru: ${formData.namaGuru}
+      - Kepala Sekolah: ${formData.kepalaSekolah}
+      - Nama Sekolah: ${formData.namaSekolah}
+      - Jenjang: ${formData.jenjang}
+      - Kelas: ${formData.kelas}
+      - Mata Pelajaran: ${formData.mataPelajaran}
+      - Topik/Materi: ${formData.topik}
+
+      Instruksi SANGAT PENTING untuk Format:
+      1. Berikan output HANYA berupa elemen HTML langsung (misal mulai dari <div> atau <h2>). JANGAN gunakan pembungkus markdown seperti \`\`\`html.
+      2. Gunakan tag HTML standar untuk tipografi (<h2>, <h3>, <p>, <ul>, <li>, <strong>).
+      3. Untuk bagian "Skenario/Langkah Pembelajaran", WAJIB gunakan tabel dengan format ini agar rapi saat disalin ke Google Docs:
+         <table border="1" style="border-collapse: collapse; width: 100%; text-align: left; margin-bottom: 20px;" cellpadding="8">
+           <thead style="background-color: #f3f4f6;">
+             <tr><th>Tahap</th><th>Kegiatan Pembelajaran (Bermakna/Mendalam)</th><th>Waktu</th></tr>
+           </thead>
+           <tbody>...</tbody>
+         </table>
+      4. Sediakan area Tanda Tangan di bagian paling bawah dengan menggunakan layout tabel transparan (border="0") yang menempatkan tanda tangan Guru di kiri dan Kepala Sekolah di kanan.
+
+      Struktur Dokumen RPM yang diharapkan:
+      - Header/Judul (Rancangan Pembelajaran Mendalam)
+      - Identitas Dokumen (Informasi profil di atas)
+      - Capaian Pembelajaran & Tujuan Pembelajaran (Fokus pada Deep Learning)
+      - Pemahaman Bermakna & Pertanyaan Pemantik
+      - Kegiatan Pembelajaran (Tabel: Pendahuluan, Inti eksploratif, Penutup)
+      - Asesmen (Formatif & Sumatif)
+      - Area Tanda Tangan
+    `;
+
+    try {
+      let htmlResponse = await generateWithRetry(prompt);
+      
+      // Bersihkan jika AI masih bandel menyertakan markdown block
+      htmlResponse = htmlResponse.replace(/^```html/m, '').replace(/^```/m, '').trim();
+      
+      setGeneratedHTML(htmlResponse);
+    } catch (error) {
+      console.error("Generate error:", error);
+      setErrorMsg("Gagal menghasilkan RPM. Silakan coba lagi. Pastikan koneksi internet stabil.");
+    } finally {
+      setIsGenerating(false);
+    }
+  };
+
+  const copyToClipboardRichText = () => {
+    if (!previewRef.current) return false;
+
+    // Membuat selection dari div preview yang berisi HTML terender
+    const selection = window.getSelection();
+    const range = document.createRange();
+    range.selectNodeContents(previewRef.current);
+    selection.removeAllRanges();
+    selection.addRange(range);
+
+    let success = false;
+    try {
+      // Menggunakan execCommand untuk menyalin rendered HTML (Rich Text)
+      // Ini sangat penting agar tabel paste dengan benar ke Google Docs
+      success = document.execCommand('copy');
+    } catch (err) {
+      console.error('Gagal menyalin teks:', err);
+    }
+
+    selection.removeAllRanges(); // Bersihkan selection setelah selesai
+    return success;
+  };
+
+  const handleCopyAndOpenDocs = () => {
+    const isCopied = copyToClipboardRichText();
+    if (isCopied) {
+      setCopySuccess(true);
+      // Buka tab baru ke Google Docs otomatis
+      window.open('[https://docs.google.com/document/create](https://docs.google.com/document/create)', '_blank');
+      
+      // Reset status sukses setelah 3 detik
+      setTimeout(() => setCopySuccess(false), 3000);
+    } else {
+      alert("Gagal menyalin dokumen. Silakan salin secara manual.");
+    }
+  };
+
+  // Inline SVGs untuk Icons
+  const IconDocument = () => (
+    <svg xmlns="[http://www.w3.org/2000/svg](http://www.w3.org/2000/svg)" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M14.5 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7.5L14.5 2z"/><polyline points="14 2 14 8 20 8"/><line x1="16" y1="13" x2="8" y2="13"/><line x1="16" y1="17" x2="8" y2="17"/><line x1="10" y1="9" x2="8" y2="9"/></svg>
+  );
+
+  const IconCopy = () => (
+    <svg xmlns="[http://www.w3.org/2000/svg](http://www.w3.org/2000/svg)" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><rect x="9" y="9" width="13" height="13" rx="2" ry="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>
+  );
+
+  return (
+    <div className="min-h-screen bg-gray-50 p-4 md:p-8 font-sans text-gray-800">
+      <div className="max-w-6xl mx-auto space-y-6">
+        
+        {/* Header App */}
+        <div className="text-center space-y-2 mb-8">
+          <div className="flex justify-center items-center space-x-3 text-blue-600">
+            <IconDocument />
+            <h1 className="text-3xl font-bold">RPM Generator Pro</h1>
+          </div>
+          <p className="text-gray-500 text-sm md:text-base">
+            Hasilkan Rancangan Pembelajaran Mendalam (Capaian 2026/2027) terstruktur rapi untuk Google Docs.
+          </p>
+        </div>
+
+        <div className="grid grid-cols-1 lg:grid-cols-12 gap-8">
+          
+          {/* Form Section */}
+          <div className="lg:col-span-4 bg-white p-6 rounded-xl shadow-sm border border-gray-100 h-fit">
+            <h2 className="text-xl font-semibold mb-4 border-b pb-2">Informasi Pembelajaran</h2>
+            <form onSubmit={handleSubmit} className="space-y-4">
+              
+              <div>
+                <label className="block text-sm font-medium text-gray-700 mb-1">Nama Guru *</label>
+                <input 
+                  type="text" name="namaGuru" required
+                  value={formData.namaGuru} onChange={handleInputChange}
+                  className="w-full p-2 border border-gray-300 rounded-md focus:ring-2 focus:ring-blue-500 focus:border-blue-500 outline-none transition-all"
+                  placeholder="Misal: Budi Santoso, S.Pd."
+                />
+              </div>
+
+              <div>
+                <label className="block text-sm font-medium text-gray-700 mb-1">Nama Kepala Sekolah *</label>
+                <input 
+                  type="text" name="kepalaSekolah" required
+                  value={formData.kepalaSekolah} onChange={handleInputChange}
+                  className="w-full p-2 border border-gray-300 rounded-md focus:ring-2 focus:ring-blue-500 focus:border-blue-500 outline-none transition-all"
+                  placeholder="Misal: Dra. Siti Aminah, M.Pd."
+                />
+              </div>
+
+              <div>
+                <label className="block text-sm font-medium text-gray-700 mb-1">Nama Sekolah *</label>
+                <input 
+                  type="text" name="namaSekolah" required
+                  value={formData.namaSekolah} onChange={handleInputChange}
+                  className="w-full p-2 border border-gray-300 rounded-md focus:ring-2 focus:ring-blue-500 focus:border-blue-500 outline-none transition-all"
+                  placeholder="Misal: SMP Negeri 1 Nusantara"
+                />
+              </div>
+
+              <div className="grid grid-cols-2 gap-4">
+                <div>
+                  <label className="block text-sm font-medium text-gray-700 mb-1">Jenjang</label>
+                  <select 
+                    name="jenjang" 
+                    value={formData.jenjang} onChange={handleInputChange}
+                    className="w-full p-2 border border-gray-300 rounded-md focus:ring-2 focus:ring-blue-500 focus:border-blue-500 outline-none"
+                  >
+                    <option value="SD">SD</option>
+                    <option value="SMP">SMP</option>
+                    <option value="SMA">SMA</option>
+                    <option value="SMK">SMK</option>
+                  </select>
+                </div>
+                <div>
+                  <label className="block text-sm font-medium text-gray-700 mb-1">Kelas *</label>
+                  <input 
+                    type="text" name="kelas" required
+                    value={formData.kelas} onChange={handleInputChange}
+                    className="w-full p-2 border border-gray-300 rounded-md focus:ring-2 focus:ring-blue-500 focus:border-blue-500 outline-none transition-all"
+                    placeholder="Misal: 4, atau X"
+                  />
+                </div>
+              </div>
+
+              <div>
+                <label className="block text-sm font-medium text-gray-700 mb-1">Mata Pelajaran *</label>
+                <input 
+                  type="text" name="mataPelajaran" required
+                  value={formData.mataPelajaran} onChange={handleInputChange}
+                  className="w-full p-2 border border-gray-300 rounded-md focus:ring-2 focus:ring-blue-500 focus:border-blue-500 outline-none transition-all"
+                  placeholder="Misal: Ilmu Pengetahuan Alam (IPA)"
+                />
+              </div>
+
+              <div>
+                <label className="block text-sm font-medium text-gray-700 mb-1">Topik / Materi Spesifik *</label>
+                <textarea 
+                  name="topik" required rows="3"
+                  value={formData.topik} onChange={handleInputChange}
+                  className="w-full p-2 border border-gray-300 rounded-md focus:ring-2 focus:ring-blue-500 focus:border-blue-500 outline-none resize-none"
+                  placeholder="Misal: Ekosistem Darat dan Rantai Makanan"
+                ></textarea>
+              </div>
+
+              <button 
+                type="submit" 
+                disabled={isGenerating}
+                className="w-full py-3 px-4 bg-blue-600 hover:bg-blue-700 text-white font-medium rounded-md transition-colors flex justify-center items-center disabled:bg-blue-400 disabled:cursor-not-allowed mt-4"
+              >
+                {isGenerating ? (
+                  <>
+                    <svg className="animate-spin -ml-1 mr-3 h-5 w-5 text-white" xmlns="[http://www.w3.org/2000/svg](http://www.w3.org/2000/svg)" fill="none" viewBox="0 0 24 24">
+                      <circle className="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="4"></circle>
+                      <path className="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4zm2 5.291A7.962 7.962 0 014 12H0c0 3.042 1.135 5.824 3 7.938l3-2.647z"></path>
+                    </svg>
+                    Menyusun RPM...
+                  </>
+                ) : 'Generate RPM Baru'}
+              </button>
+
+              {errorMsg && (
+                <div className="p-3 bg-red-50 text-red-600 text-sm rounded-md border border-red-100">
+                  {errorMsg}
+                </div>
+              )}
+            </form>
+          </div>
+
+          {/* Preview Section */}
+          <div className="lg:col-span-8 bg-white rounded-xl shadow-sm border border-gray-100 flex flex-col h-fit min-h-[600px]">
+            <div className="p-4 border-b flex justify-between items-center bg-gray-50 rounded-t-xl">
+              <h2 className="text-lg font-semibold text-gray-700">Preview Dokumen (Siap Salin)</h2>
+              {generatedHTML && (
+                <button
+                  onClick={handleCopyAndOpenDocs}
+                  className={`flex items-center space-x-2 py-2 px-4 rounded-md transition-all font-medium text-sm ${
+                    copySuccess 
+                    ? 'bg-green-100 text-green-700 border border-green-200' 
+                    : 'bg-indigo-600 hover:bg-indigo-700 text-white shadow-sm'
+                  }`}
+                >
+                  <IconCopy />
+                  <span>{copySuccess ? 'Tersalin! Membuka Docs...' : 'Salin & Buka Google Docs'}</span>
+                </button>
+              )}
+            </div>
+
+            <div className="p-8 flex-1 overflow-auto bg-[#f8f9fa] relative">
+               {!generatedHTML && !isGenerating && (
+                <div className="absolute inset-0 flex flex-col items-center justify-center text-gray-400">
+                  <IconDocument />
+                  <p className="mt-2 text-sm">Isi formulir dan klik Generate untuk melihat hasilnya di sini.</p>
+                </div>
+              )}
+
+              {isGenerating && (
+                <div className="absolute inset-0 flex flex-col items-center justify-center bg-white/80 z-10">
+                  <div className="animate-pulse flex flex-col items-center">
+                    <div className="h-12 w-12 bg-blue-200 rounded-full mb-4"></div>
+                    <div className="h-4 w-48 bg-gray-200 rounded mb-2"></div>
+                    <div className="h-3 w-32 bg-gray-200 rounded"></div>
+                  </div>
+                </div>
+              )}
+
+              {/* Ini adalah container yang akan dirender dan disalin */}
+              {/* CSS inline ditambahkan agar preview di web mirip dengan dokumen fisik */}
+              {generatedHTML && (
+                <div 
+                  ref={previewRef}
+                  className="bg-white p-8 md:p-12 shadow-sm rounded border border-gray-200 max-w-4xl mx-auto text-black print:shadow-none print:border-none"
+                  style={{
+                    fontFamily: '"Times New Roman", Times, serif',
+                    lineHeight: '1.5',
+                    color: '#000'
+                  }}
+                  dangerouslySetInnerHTML={{ __html: generatedHTML }}
+                />
+              )}
+            </div>
+            
+            {generatedHTML && (
+               <div className="p-3 bg-blue-50 text-blue-700 text-sm border-t border-blue-100 text-center rounded-b-xl">
+                 <strong>💡 Tips:</strong> Klik tombol biru di atas, lalu tekan <strong>Ctrl + V</strong> (atau Cmd + V) pada dokumen kosong di tab Google Docs yang baru terbuka.
+               </div>
+            )}
+          </div>
+
+        </div>
+      </div>
+    </div>
+  );
+};
+
+export default App;
